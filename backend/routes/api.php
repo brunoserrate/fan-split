@@ -31,5 +31,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/collectives/{id}/tiers', [TierController::class, 'index']);
     Route::post('/collectives/{id}/tiers', [TierController::class, 'store']);
+    Route::put('/collectives/{id}/tiers/{tierId}', [TierController::class, 'update']);
+    Route::delete('/collectives/{id}/tiers/{tierId}', [TierController::class, 'destroy']);
+
     Route::get('/subscriptions', [SubscriptionController::class, 'index']);
+    Route::post('/subscriptions', [SubscriptionController::class, 'store']);
+    Route::get('/subscriptions/{subscriptionId}/verify', [SubscriptionController::class, 'verify']);
 });
