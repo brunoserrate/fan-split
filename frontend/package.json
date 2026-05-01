@@ -19,6 +19,7 @@
     "@solana/wallet-adapter-solflare": "^0.6.33",
     "@solana/wallet-adapter-vue": "^0.4.5",
     "@solana/web3.js": "^1.95.8",
+    "axios": "^1.15.2",
     "pinia": "^2.2.5",
     "quasar": "^2.17.0",
     "vue": "^3.5.13",

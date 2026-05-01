@@ -20,5 +20,19 @@ export default route(function () {
     history: createHistory(process.env.VUE_ROUTER_BASE),
   });
 
+  router.beforeEach((to, _from, next) => {
+    const token = localStorage.getItem("auth_token");
+
+    if (to.meta.auth && !token) {
+      return next({ name: "login", query: { redirect: to.fullPath } });
+    }
+
+    if (to.meta.guest && token) {
+      return next({ name: "dashboard" });
+    }
+
+    next();
+  });
+
   return router;
 });

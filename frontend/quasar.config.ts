@@ -2,7 +2,7 @@ import { defineConfig } from "#q-app/wrappers";
 
 export default defineConfig(() => {
   return {
-    boot: ["wallet"],
+    boot: ["api", "wallet"],
 
     css: ["app.scss"],
 

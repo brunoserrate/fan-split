@@ -9,7 +9,13 @@
           </router-link>
         </q-toolbar-title>
 
-        <WalletConnectButton />
+        <template v-if="authStore.isAuthenticated">
+          <q-btn flat dense icon="person" :label="authStore.user?.name || 'User'" />
+          <q-btn flat dense icon="logout" @click="handleLogout" />
+        </template>
+        <template v-else>
+          <q-btn flat dense icon="login" label="Login" to="/login" />
+        </template>
       </q-toolbar>
     </q-header>
 
@@ -17,32 +23,41 @@
       <q-list>
         <q-item-label header>Navigation</q-item-label>
 
-        <q-item clickable v-ripple to="/dashboard">
+        <q-item v-if="authStore.isAuthenticated" clickable v-ripple to="/dashboard">
           <q-item-section avatar>
             <q-icon name="dashboard" />
           </q-item-section>
           <q-item-section>Dashboard</q-item-section>
         </q-item>
 
-        <q-item clickable v-ripple to="/collectives">
+        <q-item v-if="authStore.isAuthenticated" clickable v-ripple to="/collectives">
           <q-item-section avatar>
             <q-icon name="groups" />
           </q-item-section>
           <q-item-section>Collectives</q-item-section>
         </q-item>
 
-        <q-item clickable v-ripple to="/fan/subscriptions">
+        <q-item v-if="authStore.isFan" clickable v-ripple to="/fan/subscriptions">
           <q-item-section avatar>
             <q-icon name="subscriptions" />
           </q-item-section>
           <q-item-section>My Subscriptions</q-item-section>
         </q-item>
 
-        <q-item clickable v-ripple to="/profile">
+        <q-item v-if="authStore.isAuthenticated" clickable v-ripple to="/profile">
           <q-item-section avatar>
             <q-icon name="person" />
           </q-item-section>
           <q-item-section>Profile</q-item-section>
+        </q-item>
+
+        <q-separator v-if="authStore.isAuthenticated" />
+
+        <q-item v-if="authStore.isAuthenticated" clickable v-ripple @click="handleLogout">
+          <q-item-section avatar>
+            <q-icon name="logout" />
+          </q-item-section>
+          <q-item-section>Logout</q-item-section>
         </q-item>
       </q-list>
     </q-drawer>
@@ -55,7 +70,15 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import WalletConnectButton from "src/components/WalletConnectButton.vue";
+import { useRouter } from "vue-router";
+import { useAuthStore } from "src/stores/auth";
 
+const router = useRouter();
+const authStore = useAuthStore();
 const leftDrawerOpen = ref(false);
+
+async function handleLogout() {
+  await authStore.logout();
+  router.push("/login");
+}
 </script>
