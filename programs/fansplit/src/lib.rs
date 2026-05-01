@@ -17,9 +17,19 @@ pub mod fansplit {
         let collective = &mut ctx.accounts.collective;
         collective.authority = ctx.accounts.authority.key();
         collective.name = name;
-        collective.member_count = 0;
+        collective.member_count = 1;
         collective.tier_count = 0;
         collective.bump = bump;
+        collective.members[0] = MemberEntry {
+            wallet: ctx.accounts.authority.key(),
+            split_basis_points: 10000,
+        };
+        for entry in collective.members.iter_mut().skip(1) {
+            *entry = MemberEntry {
+                wallet: Pubkey::default(),
+                split_basis_points: 0,
+            };
+        }
         Ok(())
     }
 
@@ -140,9 +150,16 @@ pub struct Collective {
     pub authority: Pubkey,
     #[max_len(64)]
     pub name: String,
+    pub members: [MemberEntry; 10],
     pub member_count: u8,
     pub tier_count: u8,
     pub bump: u8,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug, InitSpace)]
+pub struct MemberEntry {
+    pub wallet: Pubkey,
+    pub split_basis_points: u16,
 }
 
 #[account]
@@ -171,9 +188,16 @@ pub struct Subscription {
 pub struct Vault {
     pub authority: Pubkey,
     pub collective: Pubkey,
+    pub member_balances: [BalanceEntry; 10],
     pub total_deposited: u64,
     pub total_withdrawn: u64,
     pub bump: u8,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug, InitSpace)]
+pub struct BalanceEntry {
+    pub wallet: Pubkey,
+    pub lamports: u64,
 }
 
 #[error_code]
