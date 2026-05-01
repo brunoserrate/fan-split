@@ -18,6 +18,9 @@ class FanSplitSeeder extends Seeder
         $creator1 = User::factory()->create([
             'name' => 'Alice Creator',
             'email' => 'alice@fansplit.test',
+            'role' => 'creator',
+            'auth_type' => 'google',
+            'google_id' => 'google-alice-123',
         ]);
         CreatorProfile::create([
             'user_id' => $creator1->id,
@@ -29,6 +32,9 @@ class FanSplitSeeder extends Seeder
         $creator2 = User::factory()->create([
             'name' => 'Bob Creator',
             'email' => 'bob@fansplit.test',
+            'role' => 'creator',
+            'auth_type' => 'google',
+            'google_id' => 'google-bob-456',
         ]);
         CreatorProfile::create([
             'user_id' => $creator2->id,
@@ -37,9 +43,13 @@ class FanSplitSeeder extends Seeder
             'bio' => 'Illustrator and concept artist',
         ]);
 
-        $fan1 = User::factory()->create([
+        $fan1 = User::create([
             'name' => 'Carol Fan',
-            'email' => 'carol@fansplit.test',
+            'email' => null,
+            'password' => null,
+            'role' => 'fan',
+            'auth_type' => 'wallet',
+            'wallet_address' => 'CaRoLFaN33333333333333333333333333333333',
         ]);
         FanProfile::create([
             'user_id' => $fan1->id,
@@ -47,9 +57,13 @@ class FanSplitSeeder extends Seeder
             'display_name' => 'Carol',
         ]);
 
-        $fan2 = User::factory()->create([
+        $fan2 = User::create([
             'name' => 'Dave Fan',
-            'email' => 'dave@fansplit.test',
+            'email' => null,
+            'password' => null,
+            'role' => 'fan',
+            'auth_type' => 'wallet',
+            'wallet_address' => 'DaVeFaN44444444444444444444444444444444',
         ]);
         FanProfile::create([
             'user_id' => $fan2->id,
