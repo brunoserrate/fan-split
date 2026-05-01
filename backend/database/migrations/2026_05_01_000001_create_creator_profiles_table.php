@@ -12,7 +12,7 @@ return new class extends Migration
             $table->id();
             $table->foreignId('user_id')->unique()->constrained()->cascadeOnDelete();
             $table->string('display_name');
-            $table->string('wallet_address')->unique();
+            $table->string('wallet_address')->nullable()->unique();
             $table->string('avatar_url')->nullable();
             $table->text('bio')->nullable();
             $table->timestamps();
