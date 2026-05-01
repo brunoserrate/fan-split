@@ -2,8 +2,9 @@ use anchor_lang::prelude::*;
 
 declare_id!("J6eAVfH4KFe2YdVAPHpndgH9rVu4ERMCDhVoyLXnXos1");
 
-const _MAX_MEMBERS: usize = 10;
+const MAX_MEMBERS: usize = 10;
 const MAX_TIERS: usize = 3;
+const BPS_TOTAL: u64 = 10000;
 
 #[program]
 pub mod fansplit {
@@ -13,23 +14,148 @@ pub mod fansplit {
         ctx: Context<CreateCollective>,
         name: String,
         bump: u8,
+        initial_members: Vec<MemberInput>,
     ) -> Result<()> {
+        require!(
+            name.len() <= 64,
+            FanSplitError::NameTooLong
+        );
+
+        let total_input_members = initial_members.len();
+        require!(
+            total_input_members <= MAX_MEMBERS - 1,
+            FanSplitError::MaxMembersReached
+        );
+
+        let mut total_bps: u64 = 0;
+        for m in &initial_members {
+            require!(m.split_basis_points > 0, FanSplitError::InvalidSplit);
+            total_bps = total_bps
+                .checked_add(m.split_basis_points as u64)
+                .ok_or(FanSplitError::InvalidSplit)?;
+        }
+        require!(
+            total_bps <= BPS_TOTAL,
+            FanSplitError::SplitsDoNotSumToHundredPercent
+        );
+
+        let creator_bps = (BPS_TOTAL - total_bps) as u16;
+        require!(creator_bps > 0, FanSplitError::InvalidSplit);
+
         let collective = &mut ctx.accounts.collective;
         collective.authority = ctx.accounts.authority.key();
         collective.name = name;
-        collective.member_count = 1;
+        collective.member_count = 0;
         collective.tier_count = 0;
         collective.bump = bump;
+
         collective.members[0] = MemberEntry {
             wallet: ctx.accounts.authority.key(),
-            split_basis_points: 10000,
+            split_basis_points: creator_bps,
         };
-        for entry in collective.members.iter_mut().skip(1) {
-            *entry = MemberEntry {
+        collective.member_count = 1;
+
+        for (i, m) in initial_members.iter().enumerate() {
+            collective.members[i + 1] = MemberEntry {
+                wallet: m.wallet,
+                split_basis_points: m.split_basis_points,
+            };
+            collective.member_count += 1;
+        }
+
+        for i in collective.member_count as usize..MAX_MEMBERS {
+            collective.members[i] = MemberEntry {
                 wallet: Pubkey::default(),
                 split_basis_points: 0,
             };
         }
+
+        Ok(())
+    }
+
+    pub fn add_member(
+        ctx: Context<ManageMember>,
+        wallet: Pubkey,
+        split_basis_points: u16,
+    ) -> Result<()> {
+        let collective = &mut ctx.accounts.collective;
+
+        require!(
+            collective.member_count < MAX_MEMBERS as u8,
+            FanSplitError::MaxMembersReached
+        );
+        require!(split_basis_points > 0, FanSplitError::InvalidSplit);
+
+        for i in 0..collective.member_count as usize {
+            if collective.members[i].wallet == wallet {
+                return Err(FanSplitError::MemberAlreadyExists.into());
+            }
+        }
+
+        let idx = collective.member_count as usize;
+        collective.members[idx] = MemberEntry {
+            wallet,
+            split_basis_points,
+        };
+        collective.member_count += 1;
+
+        Ok(())
+    }
+
+    pub fn remove_member(
+        ctx: Context<ManageMember>,
+        wallet: Pubkey,
+    ) -> Result<()> {
+        let collective = &mut ctx.accounts.collective;
+
+        require!(
+            wallet != collective.authority,
+            FanSplitError::CannotRemoveCreator
+        );
+
+        let mut found_idx: Option<usize> = None;
+        for i in 0..collective.member_count as usize {
+            if collective.members[i].wallet == wallet {
+                found_idx = Some(i);
+                break;
+            }
+        }
+
+        let idx = found_idx.ok_or(FanSplitError::MemberNotFound)?;
+        let last_idx = (collective.member_count - 1) as usize;
+
+        if idx != last_idx {
+            collective.members[idx] = collective.members[last_idx].clone();
+        }
+        collective.members[last_idx] = MemberEntry {
+            wallet: Pubkey::default(),
+            split_basis_points: 0,
+        };
+        collective.member_count -= 1;
+
+        Ok(())
+    }
+
+    pub fn update_splits(
+        ctx: Context<ManageMember>,
+        updated_splits: Vec<SplitUpdate>,
+    ) -> Result<()> {
+        let collective = &mut ctx.accounts.collective;
+
+        for update in &updated_splits {
+            let mut found = false;
+            for i in 0..collective.member_count as usize {
+                if collective.members[i].wallet == update.wallet {
+                    collective.members[i].split_basis_points = update.split_basis_points;
+                    found = true;
+                    break;
+                }
+            }
+            require!(found, FanSplitError::MemberNotFound);
+        }
+
+        validate_splits(&collective.members, collective.member_count)?;
+
         Ok(())
     }
 
@@ -75,8 +201,25 @@ pub mod fansplit {
     }
 }
 
+fn validate_splits(
+    members: &[MemberEntry; MAX_MEMBERS],
+    member_count: u8,
+) -> Result<()> {
+    let mut total: u64 = 0;
+    for i in 0..member_count as usize {
+        total = total
+            .checked_add(members[i].split_basis_points as u64)
+            .ok_or(FanSplitError::InvalidSplit)?;
+    }
+    require!(
+        total == BPS_TOTAL,
+        FanSplitError::SplitsDoNotSumToHundredPercent
+    );
+    Ok(())
+}
+
 #[derive(Accounts)]
-#[instruction(name: String, bump: u8)]
+#[instruction(name: String, bump: u8, _initial_members: Vec<MemberInput>)]
 pub struct CreateCollective<'info> {
     #[account(
         init,
@@ -89,6 +232,17 @@ pub struct CreateCollective<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ManageMember<'info> {
+    #[account(
+        mut,
+        constraint = collective.authority == authority.key() @ FanSplitError::NotAuthority,
+    )]
+    pub collective: Account<'info, Collective>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -162,6 +316,18 @@ pub struct MemberEntry {
     pub split_basis_points: u16,
 }
 
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct MemberInput {
+    pub wallet: Pubkey,
+    pub split_basis_points: u16,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
+pub struct SplitUpdate {
+    pub wallet: Pubkey,
+    pub split_basis_points: u16,
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct SubscriptionTier {
@@ -210,4 +376,18 @@ pub enum FanSplitError {
     NotAuthority,
     #[msg("Signer is not a member of the collective")]
     NotMember,
+    #[msg("Maximum number of members (10) reached")]
+    MaxMembersReached,
+    #[msg("Splits must sum to exactly 10000 basis points")]
+    SplitsDoNotSumToHundredPercent,
+    #[msg("Invalid split value")]
+    InvalidSplit,
+    #[msg("Member already exists in the collective")]
+    MemberAlreadyExists,
+    #[msg("Member not found in the collective")]
+    MemberNotFound,
+    #[msg("Cannot remove the collective creator")]
+    CannotRemoveCreator,
+    #[msg("Collective name is too long")]
+    NameTooLong,
 }
