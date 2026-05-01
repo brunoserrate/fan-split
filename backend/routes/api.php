@@ -21,8 +21,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/profile', [ProfileController::class, 'show']);
     Route::patch('/profile', [ProfileController::class, 'update']);
 
+    Route::get('/collectives', [CollectiveController::class, 'index']);
     Route::post('/collectives', [CollectiveController::class, 'store']);
     Route::get('/collectives/{id}', [CollectiveController::class, 'show']);
+    Route::put('/collectives/{id}', [CollectiveController::class, 'update']);
+    Route::post('/collectives/{id}/members', [CollectiveController::class, 'addMember']);
+    Route::delete('/collectives/{id}/members/{memberId}', [CollectiveController::class, 'removeMember']);
+    Route::put('/collectives/{id}/splits', [CollectiveController::class, 'updateSplits']);
+
     Route::get('/collectives/{id}/tiers', [TierController::class, 'index']);
     Route::post('/collectives/{id}/tiers', [TierController::class, 'store']);
     Route::get('/subscriptions', [SubscriptionController::class, 'index']);
