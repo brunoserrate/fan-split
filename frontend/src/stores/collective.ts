@@ -10,6 +10,16 @@ export interface CollectiveMember {
   updated_at: string;
 }
 
+export interface TierSummary {
+  id: number;
+  collective_id: number;
+  name: string;
+  price_usdc: number;
+  sc_tier_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Collective {
   id: number;
   creator_id: number;
@@ -17,7 +27,7 @@ export interface Collective {
   description: string | null;
   sc_address: string | null;
   members: CollectiveMember[];
-  tiers: unknown[];
+  tiers: TierSummary[];
   created_at: string;
   updated_at: string;
 }

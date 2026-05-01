@@ -12,7 +12,7 @@
           </div>
         </div>
         <q-space />
-        <q-btn flat icon="edit" label="Edit" @click="showEditDialog = true" />
+        <q-btn v-if="isCreator" flat icon="edit" label="Edit" @click="showEditDialog = true" />
       </div>
 
       <div class="row q-col-gutter-md">
@@ -44,7 +44,7 @@
                 </q-item-section>
                 <q-item-section side>
                   <q-btn
-                    v-if="member.wallet_address !== userWallet"
+                    v-if="isCreator && member.wallet_address !== userWallet"
                     flat
                     round
                     dense
@@ -59,7 +59,7 @@
               </q-item>
             </q-list>
 
-            <q-card-section>
+            <q-card-section v-if="isCreator">
               <q-btn
                 flat
                 icon="person_add"
@@ -100,6 +100,47 @@
               </div>
             </q-card-section>
           </q-card>
+        </div>
+      </div>
+
+      <div class="q-mt-lg">
+        <div class="row items-center q-mb-md">
+          <div class="text-h5">Subscription Tiers</div>
+          <q-space />
+          <q-btn
+            v-if="isCreator"
+            color="primary"
+            icon="add"
+            label="Add Tier"
+            :disable="tierStore.tiers.length >= 3"
+            @click="openCreateTierDialog"
+          />
+        </div>
+
+        <q-spinner v-if="tierStore.loading" size="32px" color="primary" />
+
+        <div v-else-if="tierStore.tiers.length === 0" class="text-center q-pa-lg bg-grey-2 rounded-borders">
+          <q-icon name="layers" size="48px" color="grey-6" />
+          <p class="text-grey-6 q-mt-sm">
+            {{ isCreator ? 'No tiers configured yet. Add tiers for fans to subscribe.' : 'No tiers available yet.' }}
+          </p>
+        </div>
+
+        <div v-else class="row q-col-gutter-md">
+          <div v-for="tier in tierStore.tiers" :key="tier.id" class="col-12 col-sm-6 col-md-4">
+            <TierCard :tier="tier" :show-subscribe="isFan" @subscribe="openSubscribeDialog">
+              <template v-if="isCreator" #actions>
+                <div class="row q-gutter-x-sm">
+                  <q-btn flat dense icon="edit" color="primary" size="sm" @click="openEditTierDialog(tier)">
+                    <q-tooltip>Edit tier</q-tooltip>
+                  </q-btn>
+                  <q-btn flat dense icon="delete" color="negative" size="sm" @click="handleDeleteTier(tier)">
+                    <q-tooltip>Delete tier</q-tooltip>
+                  </q-btn>
+                </div>
+              </template>
+            </TierCard>
+          </div>
         </div>
       </div>
 
@@ -209,6 +250,21 @@
           </q-card-actions>
         </q-card>
       </q-dialog>
+
+      <TierConfigDialog
+        v-model="showTierDialog"
+        :editing-tier="editingTier"
+        :existing-count="tierStore.tiers.length"
+        :saving="savingTier"
+        @save="handleTierSave"
+      />
+
+      <SubscribeDialog
+        v-model="showSubscribeDialog"
+        :tier="subscribingTier"
+        :vault-address="collective?.sc_address || undefined"
+        @subscribed="handleSubscribed"
+      />
     </template>
 
     <div v-else class="text-center q-pa-lg">
@@ -224,14 +280,25 @@ import { useRoute } from "vue-router";
 import { useQuasar } from "quasar";
 import { useCollectiveStore } from "src/stores/collective";
 import { useAuthStore } from "src/stores/auth";
+import { useTierStore } from "src/stores/tier";
+import type { Tier } from "src/stores/tier";
+import TierCard from "src/components/TierCard.vue";
+import TierConfigDialog from "src/components/TierConfigDialog.vue";
+import SubscribeDialog from "src/components/SubscribeDialog.vue";
 
 const route = useRoute();
 const $q = useQuasar();
 const collectiveStore = useCollectiveStore();
 const authStore = useAuthStore();
+const tierStore = useTierStore();
 
 const collective = computed(() => collectiveStore.currentCollective);
 const userWallet = computed(() => authStore.user?.wallet_address || "");
+const isCreator = computed(() => {
+  if (!collective.value || !authStore.user) return false;
+  return collective.value.creator_id === authStore.user.id;
+});
+const isFan = computed(() => authStore.isFan);
 
 const showEditDialog = ref(false);
 const showAddMemberDialog = ref(false);
@@ -255,6 +322,21 @@ const splitsTotal = computed(() =>
   splitEdits.value.reduce((sum, s) => sum + s.split_basis_points, 0) / 100
 );
 
+const showTierDialog = ref(false);
+const editingTier = ref<Tier | null>(null);
+const savingTier = ref(false);
+
+const showSubscribeDialog = ref(false);
+const subscribingTier = ref<Tier>({
+  id: 0,
+  collective_id: 0,
+  name: "",
+  price_usdc: 0,
+  sc_tier_id: null,
+  created_at: "",
+  updated_at: "",
+});
+
 function shortenAddress(addr: string): string {
   if (!addr || addr.length < 12) return addr || "";
   return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
@@ -266,6 +348,67 @@ function openSplitsDialog() {
     split_basis_points: m.split_basis_points,
   }));
   showSplitsDialog.value = true;
+}
+
+function openCreateTierDialog() {
+  editingTier.value = null;
+  showTierDialog.value = true;
+}
+
+function openEditTierDialog(tier: Tier) {
+  editingTier.value = { ...tier };
+  showTierDialog.value = true;
+}
+
+function openSubscribeDialog(tier: Tier) {
+  subscribingTier.value = tier;
+  showSubscribeDialog.value = true;
+}
+
+async function handleTierSave(payload: { name: string; price_usdc: number }) {
+  savingTier.value = true;
+  try {
+    const collectiveId = collective.value!.id;
+    if (editingTier.value) {
+      await tierStore.updateTier(collectiveId, editingTier.value.id, payload);
+      $q.notify({ type: "positive", message: "Tier updated!" });
+    } else {
+      await tierStore.createTier(collectiveId, payload);
+      $q.notify({ type: "positive", message: "Tier created!" });
+    }
+    showTierDialog.value = false;
+    editingTier.value = null;
+  } catch (err: any) {
+    $q.notify({
+      type: "negative",
+      message: err.response?.data?.message || "Failed to save tier",
+    });
+  } finally {
+    savingTier.value = false;
+  }
+}
+
+async function handleDeleteTier(tier: Tier) {
+  $q.dialog({
+    title: "Delete Tier",
+    message: `Delete "${tier.name}" tier? This cannot be undone.`,
+    cancel: true,
+    persistent: true,
+  }).onOk(async () => {
+    try {
+      await tierStore.deleteTier(collective.value!.id, tier.id);
+      $q.notify({ type: "positive", message: "Tier deleted" });
+    } catch (err: any) {
+      $q.notify({
+        type: "negative",
+        message: err.response?.data?.message || "Failed to delete tier",
+      });
+    }
+  });
+}
+
+function handleSubscribed() {
+  $q.notify({ type: "positive", message: "Subscription confirmed!" });
 }
 
 async function handleUpdate() {
@@ -347,6 +490,7 @@ onMounted(async () => {
       description: collective.value.description || "",
     };
   }
+  await tierStore.fetchTiers(id);
 });
 </script>
 
