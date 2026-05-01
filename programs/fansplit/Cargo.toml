@@ -4,6 +4,9 @@ version = "0.1.0"
 description = "FanSplit - Subscription platform for creator collectives on Solana"
 edition = "2021"
 
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(custom_heap, values(any()))", "cfg(custom_panic, values(any()))", "cfg(anchor_debug, values(any()))"] }
+
 [lib]
 crate-type = ["cdylib", "lib"]
 name = "fansplit"
