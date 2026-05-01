@@ -21,7 +21,8 @@
       "boot/*": ["src/boot/*"],
       "stores/*": ["src/stores/*"],
       "#q-app/*": ["./node_modules/@quasar/app-vite/exports/*"]
-    }
+    },
+    "baseUrl": "."
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "src/**/*.tsx", "env.d.ts"]
 }
