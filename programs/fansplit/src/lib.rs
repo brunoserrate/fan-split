@@ -1,10 +1,14 @@
 use anchor_lang::prelude::*;
+use anchor_spl::associated_token::AssociatedToken;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 
 declare_id!("J6eAVfH4KFe2YdVAPHpndgH9rVu4ERMCDhVoyLXnXos1");
 
 const MAX_MEMBERS: usize = 10;
 const MAX_TIERS: usize = 3;
 const BPS_TOTAL: u64 = 10000;
+const STATUS_ACTIVE: u8 = 0;
+const STATUS_CANCELLED: u8 = 1;
 
 #[program]
 pub mod fansplit {
@@ -16,10 +20,7 @@ pub mod fansplit {
         bump: u8,
         initial_members: Vec<MemberInput>,
     ) -> Result<()> {
-        require!(
-            name.len() <= 64,
-            FanSplitError::NameTooLong
-        );
+        require!(name.len() <= 64, FanSplitError::NameTooLong);
 
         let total_input_members = initial_members.len();
         require!(
@@ -102,10 +103,7 @@ pub mod fansplit {
         Ok(())
     }
 
-    pub fn remove_member(
-        ctx: Context<ManageMember>,
-        wallet: Pubkey,
-    ) -> Result<()> {
+    pub fn remove_member(ctx: Context<ManageMember>, wallet: Pubkey) -> Result<()> {
         let collective = &mut ctx.accounts.collective;
 
         require!(
@@ -161,15 +159,19 @@ pub mod fansplit {
 
     pub fn create_tier(
         ctx: Context<CreateTier>,
+        name: String,
         price: u64,
         duration: i64,
         metadata_uri: String,
     ) -> Result<()> {
+        require!(price > 0, FanSplitError::InvalidPrice);
+
         let collective = &mut ctx.accounts.collective;
         require!(
             collective.tier_count < MAX_TIERS as u8,
             FanSplitError::MaxTiersReached
         );
+        require!(name.len() <= 64, FanSplitError::TierNameTooLong);
         require!(
             metadata_uri.len() <= 256,
             FanSplitError::MetadataUriTooLong
@@ -177,6 +179,7 @@ pub mod fansplit {
 
         let tier = &mut ctx.accounts.tier;
         tier.collective = collective.key();
+        tier.name = name;
         tier.price = price;
         tier.duration = duration;
         tier.metadata_uri = metadata_uri;
@@ -186,13 +189,97 @@ pub mod fansplit {
         Ok(())
     }
 
+    pub fn init_vault(ctx: Context<InitVault>) -> Result<()> {
+        let vault = &mut ctx.accounts.vault;
+        vault.authority = ctx.accounts.authority.key();
+        vault.collective = ctx.accounts.collective.key();
+        for i in 0..MAX_MEMBERS {
+            vault.member_balances[i] = BalanceEntry {
+                wallet: Pubkey::default(),
+                amount: 0,
+            };
+        }
+        vault.total_deposited = 0;
+        vault.total_withdrawn = 0;
+        vault.bump = ctx.bumps.vault;
+        Ok(())
+    }
+
     pub fn subscribe(ctx: Context<Subscribe>, _tier_index: u8) -> Result<()> {
+        let price = ctx.accounts.tier.price;
+
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.key(),
+                Transfer {
+                    from: ctx.accounts.fan_ata.to_account_info(),
+                    to: ctx.accounts.vault_ata.to_account_info(),
+                    authority: ctx.accounts.fan.to_account_info(),
+                },
+            ),
+            price,
+        )?;
+
+        let now = Clock::get()?.unix_timestamp;
         let subscription = &mut ctx.accounts.subscription;
         subscription.fan = ctx.accounts.fan.key();
         subscription.collective = ctx.accounts.collective.key();
         subscription.tier = ctx.accounts.tier.key();
-        subscription.expires_at = Clock::get()?.unix_timestamp + ctx.accounts.tier.duration;
+        subscription.start_time = now;
+        subscription.expires_at = now + ctx.accounts.tier.duration;
+        subscription.status = STATUS_ACTIVE;
         subscription.nft_mint = ctx.accounts.nft_mint.key();
+
+        let collective = &ctx.accounts.collective;
+        let vault = &mut ctx.accounts.vault;
+
+        for i in 0..collective.member_count as usize {
+            let member = &collective.members[i];
+            let member_share = (price as u128)
+                .checked_mul(member.split_basis_points as u128)
+                .unwrap()
+                .checked_div(BPS_TOTAL as u128)
+                .unwrap() as u64;
+
+            let mut found = false;
+            for j in 0..vault.member_balances.len() {
+                if vault.member_balances[j].wallet == member.wallet {
+                    vault.member_balances[j].amount = vault.member_balances[j]
+                        .amount
+                        .checked_add(member_share)
+                        .ok_or(FanSplitError::Overflow)?;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                for j in 0..vault.member_balances.len() {
+                    if vault.member_balances[j].wallet == Pubkey::default() {
+                        vault.member_balances[j] = BalanceEntry {
+                            wallet: member.wallet,
+                            amount: member_share,
+                        };
+                        break;
+                    }
+                }
+            }
+        }
+
+        vault.total_deposited = vault
+            .total_deposited
+            .checked_add(price)
+            .ok_or(FanSplitError::Overflow)?;
+
+        Ok(())
+    }
+
+    pub fn cancel_subscription(ctx: Context<CancelSubscription>) -> Result<()> {
+        let subscription = &mut ctx.accounts.subscription;
+        require!(
+            subscription.status == STATUS_ACTIVE,
+            FanSplitError::SubscriptionNotActive
+        );
+        subscription.status = STATUS_CANCELLED;
         Ok(())
     }
 
@@ -246,7 +333,7 @@ pub struct ManageMember<'info> {
 }
 
 #[derive(Accounts)]
-#[instruction(price: u64, duration: i64, metadata_uri: String)]
+#[instruction(name: String, price: u64, duration: i64, metadata_uri: String)]
 pub struct CreateTier<'info> {
     #[account(
         init,
@@ -267,6 +354,35 @@ pub struct CreateTier<'info> {
 }
 
 #[derive(Accounts)]
+pub struct InitVault<'info> {
+    #[account(
+        init,
+        payer = authority,
+        space = Vault::INIT_SPACE,
+        seeds = [b"vault", collective.key().as_ref()],
+        bump,
+    )]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(
+        init,
+        payer = authority,
+        associated_token::mint = usdc_mint,
+        associated_token::authority = vault,
+    )]
+    pub vault_ata: Account<'info, TokenAccount>,
+    #[account(
+        constraint = collective.authority == authority.key() @ FanSplitError::NotAuthority,
+    )]
+    pub collective: Box<Account<'info, Collective>>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    pub usdc_mint: Account<'info, Mint>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 #[instruction(_tier_index: u8)]
 pub struct Subscribe<'info> {
     #[account(
@@ -279,11 +395,48 @@ pub struct Subscribe<'info> {
     pub subscription: Account<'info, Subscription>,
     #[account(mut)]
     pub fan: Signer<'info>,
-    pub collective: Account<'info, Collective>,
+    #[account(
+        mut,
+        associated_token::mint = usdc_mint,
+        associated_token::authority = fan,
+    )]
+    pub fan_ata: Account<'info, TokenAccount>,
+    #[account(
+        constraint = tier.collective == collective.key() @ FanSplitError::TierNotInCollective,
+    )]
+    pub collective: Box<Account<'info, Collective>>,
     pub tier: Account<'info, SubscriptionTier>,
+    #[account(
+        mut,
+        seeds = [b"vault", collective.key().as_ref()],
+        bump = vault.bump,
+        constraint = vault.collective == collective.key() @ FanSplitError::InvalidVault,
+    )]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(
+        mut,
+        associated_token::mint = usdc_mint,
+        associated_token::authority = vault,
+    )]
+    pub vault_ata: Account<'info, TokenAccount>,
+    pub usdc_mint: Account<'info, Mint>,
     /// CHECK: Membership NFT mint, validated off-chain
     pub nft_mint: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct CancelSubscription<'info> {
+    #[account(
+        mut,
+        seeds = [b"subscription", fan.key().as_ref(), collective.key().as_ref()],
+        bump,
+        constraint = subscription.fan == fan.key() @ FanSplitError::NotSubscriptionOwner,
+    )]
+    pub subscription: Account<'info, Subscription>,
+    pub collective: Account<'info, Collective>,
+    pub fan: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -332,6 +485,8 @@ pub struct SplitUpdate {
 #[derive(InitSpace)]
 pub struct SubscriptionTier {
     pub collective: Pubkey,
+    #[max_len(64)]
+    pub name: String,
     pub price: u64,
     pub duration: i64,
     #[max_len(256)]
@@ -345,7 +500,9 @@ pub struct Subscription {
     pub fan: Pubkey,
     pub collective: Pubkey,
     pub tier: Pubkey,
+    pub start_time: i64,
     pub expires_at: i64,
+    pub status: u8,
     pub nft_mint: Pubkey,
 }
 
@@ -363,7 +520,7 @@ pub struct Vault {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug, InitSpace)]
 pub struct BalanceEntry {
     pub wallet: Pubkey,
-    pub lamports: u64,
+    pub amount: u64,
 }
 
 #[error_code]
@@ -390,4 +547,18 @@ pub enum FanSplitError {
     CannotRemoveCreator,
     #[msg("Collective name is too long")]
     NameTooLong,
+    #[msg("Price must be greater than zero")]
+    InvalidPrice,
+    #[msg("Tier name is too long")]
+    TierNameTooLong,
+    #[msg("Tier does not belong to this collective")]
+    TierNotInCollective,
+    #[msg("Vault does not belong to this collective")]
+    InvalidVault,
+    #[msg("Subscription is not active")]
+    SubscriptionNotActive,
+    #[msg("Signer is not the subscription owner")]
+    NotSubscriptionOwner,
+    #[msg("Arithmetic overflow")]
+    Overflow,
 }
